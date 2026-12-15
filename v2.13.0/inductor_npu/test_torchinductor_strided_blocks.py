@@ -164,10 +164,10 @@ class BlockDescriptorTestBase(InductorTestCase):
     block_descriptor_constructor_str = "tl.make_block_ptr"
 
     def _assert_npu_reduction_ndims(self, code: str, num_dims: int) -> None:
-        """NPU 用 SIMT tile 命名：R1BLOCK_SUB 是内层归约维，R0BLOCK_SUB 是外层归约维。"""
-        self.assertIn("R1BLOCK_SUB", code)
+        """检查 NPU 归约 tile，允许 Index codegen 在轴前缀后加编号。"""
+        self.assertRegex(code, r"\bR1(?:_\d+)?BLOCK_SUB\b")
         if num_dims > 1:
-            self.assertIn("R0BLOCK_SUB", code)
+            self.assertRegex(code, r"\bR0(?:_\d+)?BLOCK_SUB\b")
 
     def _discontiguous_tensor(
         self, view_size: tuple[int, ...], device: torch.device | str
@@ -901,8 +901,8 @@ class CommonTemplate:
         Tests 2D reduction kernels. These arise from "odd" shapes which are not
         expressible with a 1D block pointer.
         """
-        if torch.npu.is_available():
-            self.skipTest('block-pointer相关用例暂时跳过，待特性完整支持后恢复')
+        if self.device == "npu" and reduction_op != torch.argmax:
+            self.skipTest("This NPU block-pointer test currently covers argmax reductions")
         if reduction_op == torch.sum and torch.version.hip is not None:
             view_size = (513, 513) if view_size == (129, 129) else view_size
         view = self._discontiguous_tensor(view_size, self.device)
@@ -952,7 +952,10 @@ class CommonTemplate:
                 f"Too many block descriptors emitted: {block_pointer_count}",
             )
 
-        self._assert_reduction_ndims(code, 2)
+        if self.device == "npu":
+            self._assert_npu_reduction_ndims(code, 2)
+        else:
+            self._assert_reduction_ndims(code, 2)
 
     @parametrize(
         "size,expected_num_block_pointers,expected_num_triton_kernels,expect_fallback",
@@ -1370,7 +1373,11 @@ class CommonTemplate:
         )
 
         # Check for 3D tiling
-        self._assert_pointwise_ndims(code, 3)
+        if self.device == "npu":
+            for axis in "XYZ":
+                self.assertRegex(code, rf"\b{axis}(?:BLOCK(?:_SUB)?|\d+BLOCK_SUB)\b")
+        else:
+            self._assert_pointwise_ndims(code, 3)
 
     @torch._dynamo.config.patch({"capture_scalar_outputs": True})
     @parametrize("num_tile_candidates", (1, 2))
